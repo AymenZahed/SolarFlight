@@ -1,0 +1,11 @@
+newmtl Bark
+Kd 1.0 1.0 1.0
+map_Kd Bark_Albedo.jpg
+
+newmtl Leaves
+Kd 1.0 1.0 1.0
+map_Kd Leaves_Albedo.png
+
+newmtl Grass_C
+Kd 1.0 1.0 1.0
+map_Kd Grass_Albedo.png

@@ -1,0 +1,3 @@
+newmtl Material_u1_v1
+Kd 1.0 1.0 1.0
+map_Kd ForestFloor_Albedo.jpg
