@@ -79,6 +79,9 @@ namespace SolarFlight
         private float _visualSteer;
         private float _visualPitch;
         private int _obstacleLayer = -1;
+        private readonly Collider[] _contactBuffer = new Collider[32];
+        private const float ContactProbeHalfWidth = 1.7f;
+        private const float ContactProbeHalfHeight = 0.85f;
 
         private void Awake()
         {
@@ -271,7 +274,27 @@ namespace SolarFlight
                 transform.position = pos;
             }
 
+            DetectContacts(pos);
+
             NormalizedBank = Mathf.Clamp(_steerVelocity / Mathf.Max(0.01f, lateralSpeed), -1f, 1f);
+        }
+
+        // Trigger callbacks can miss thin or fast-moving contacts, so every
+        // physics step also runs a short swept overlap probe in front of the
+        // aircraft. This is what makes obstacle crashes and pickups reliable.
+        private void DetectContacts(Vector3 pos)
+        {
+            float lead = Mathf.Clamp(CurrentForwardSpeed * Time.fixedDeltaTime * 1.2f, 0.6f, 2.2f);
+            Vector3 halfExtents = new Vector3(ContactProbeHalfWidth, ContactProbeHalfHeight, 1.2f + lead * 0.5f);
+            Vector3 center = pos + Vector3.forward * (lead * 0.5f);
+            int count = Physics.OverlapBoxNonAlloc(center, halfExtents, _contactBuffer, Quaternion.identity, ~0, QueryTriggerInteraction.Collide);
+            for (int i = 0; i < count; i++)
+            {
+                var other = _contactBuffer[i];
+                if (other == null) continue;
+                HandleContact(other);
+                if (!_isFlying) break;
+            }
         }
 
         private void UpdateVisualModel()
@@ -373,7 +396,18 @@ namespace SolarFlight
 
         private void OnTriggerEnter(Collider other)
         {
-            if (!_isFlying) return;
+            HandleContact(other);
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            HandleContact(collision.collider);
+        }
+
+        private void HandleContact(Collider other)
+        {
+            if (!_isFlying || other == null) return;
+            if (other.transform == transform || other.transform.IsChildOf(transform)) return;
 
             var pickup = other.GetComponentInParent<PickupItem>();
             if (pickup != null)

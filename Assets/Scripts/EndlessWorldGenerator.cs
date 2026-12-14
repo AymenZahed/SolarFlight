@@ -53,6 +53,14 @@ namespace SolarFlight
         [Range(0f, 1f)] public float stage3ObstacleChance = 0.86f;
         [Range(0f, 1f)] public float stage4ObstacleChance = 0.96f;
 
+        [Header("Pattern Flow")]
+        [Tooltip("Only the centre flight corridor spawns obstacle patterns and pickups; side tiles stay pure scenery.")]
+        public bool patternsCenterCorridorOnly = true;
+        [Tooltip("Minimum world-space distance kept between the end of one pattern and the start of the next.")]
+        public float patternMinGap = 38f;
+        [Tooltip("Chance that a spawned pattern is mirrored left/right for variety.")]
+        [Range(0f, 1f)] public float patternMirrorChance = 0.5f;
+
         [Header("Environment Zones")]
         public bool useZones = true;
 
@@ -68,6 +76,7 @@ namespace SolarFlight
 
         private int _lastPatternId = -1;
         private int _secondLastPatternId = -1;
+        private float _lastPatternEndWorldZ = float.NegativeInfinity;
 
         private MeshRenderer[] _backdropRenderers;
         private Color[] _backdropBaseColors;
@@ -131,6 +140,7 @@ namespace SolarFlight
             _activeTiles.Clear();
             _lastPatternId = -1;
             _secondLastPatternId = -1;
+            _lastPatternEndWorldZ = float.NegativeInfinity;
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
                 SafeDestroy(transform.GetChild(i).gameObject);
@@ -309,19 +319,20 @@ namespace SolarFlight
 
             BuildGroundSlab(tile.transform, coord, zone.groundTint);
 
+            bool gameplayColumn = !patternsCenterCorridorOnly || coord.x == 0;
             bool introCenter = coord.x == 0 && (coord.y == 0 || coord.y == -1);
             bool introAhead = coord.x == 0 && coord.y == 1;
 
             PopulateScenery(tile.transform, ref rng, zone, introCenter || introAhead);
             PopulateZoneLandmarks(tile.transform, ref rng, zone, introCenter || introAhead);
 
-            if (introAhead)
+            if (gameplayColumn && introAhead)
             {
                 SpawnIntroSightline(tile.transform);
             }
-            else if (!introCenter)
+            else if (gameplayColumn && !introCenter)
             {
-                PopulatePattern(tile.transform, coord, stage, zone, ref rng);
+                PopulatePattern(tile.transform, stage, zone, worldCenterZ - tileSize * 0.5f, ref rng);
             }
 
             _activeTiles[coord] = tile;
@@ -712,16 +723,13 @@ namespace SolarFlight
             SpawnCrystal(parent, new Vector3(52f, pickupFlightHeight, 44f));
         }
 
-        private void PopulatePattern(Transform parent, Vector2Int coord, int stage, ZoneSample zone, ref DeterministicRandom rng)
+        private void PopulatePattern(Transform parent, int stage, ZoneSample zone, float tileStartZ, ref DeterministicRandom rng)
         {
             if (rng.NextFloat() > GetObstacleChance(stage))
             {
-                // Breathing-room tile: a lone crystal keeps the run rewarding
+                // Breathing-room tile: a lone pickup keeps the run rewarding
                 // without adding obstacle density.
-                if (crystalDiamondPrefab != null && rng.NextFloat() < 0.5f)
-                {
-                    SpawnCrystal(parent, new Vector3(tileSize * 0.5f + rng.Range(-8f, 8f), pickupFlightHeight, rng.Range(24f, 60f)));
-                }
+                SpawnBreather(parent, ref rng);
                 return;
             }
 
@@ -735,17 +743,49 @@ namespace SolarFlight
 
             var pattern = ObstaclePatternLibrary.Pick(stage, patternZone, _lastPatternId, _secondLastPatternId, ref rng);
             if (pattern == null) return;
+
+            float firstZ = float.MaxValue;
+            float lastZ = float.MinValue;
+            for (int i = 0; i < pattern.obstacles.Length; i++)
+            {
+                firstZ = Mathf.Min(firstZ, pattern.obstacles[i].z);
+                lastZ = Mathf.Max(lastZ, pattern.obstacles[i].z);
+            }
+            for (int i = 0; i < pattern.pickups.Length; i++)
+            {
+                firstZ = Mathf.Min(firstZ, pattern.pickups[i].z);
+                lastZ = Mathf.Max(lastZ, pattern.pickups[i].z);
+            }
+            if (lastZ < firstZ) return;
+
+            bool hasObstacles = pattern.obstacles.Length > 0;
+
+            // Never stack a new formation directly on top of the previous one.
+            // When there is not enough breathing room, promote the tile to a
+            // pickup-only breather so the pacing stays readable. Pickup-only
+            // patterns are always safe to add.
+            if (hasObstacles && tileStartZ + firstZ - _lastPatternEndWorldZ < patternMinGap)
+            {
+                SpawnBreather(parent, ref rng);
+                return;
+            }
+
             _secondLastPatternId = _lastPatternId;
             _lastPatternId = pattern.id;
+            if (hasObstacles)
+            {
+                _lastPatternEndWorldZ = tileStartZ + lastZ;
+            }
 
             float half = tileSize * 0.5f;
+            float dir = rng.NextFloat() < patternMirrorChance ? -1f : 1f;
 
             for (int i = 0; i < pattern.obstacles.Length; i++)
             {
                 var o = pattern.obstacles[i];
                 var prefab = GetObstaclePrefab(o.kind);
                 if (prefab == null) continue;
-                SpawnObstacle(prefab, parent, new Vector3(half + o.lane, o.lift, o.z), Quaternion.Euler(0f, o.yaw, 0f), o.scale);
+                SpawnObstacle(prefab, parent, new Vector3(half + o.lane * dir, o.lift, o.z), Quaternion.Euler(0f, o.yaw * dir, 0f), o.scale);
             }
 
             for (int i = 0; i < pattern.pickups.Length; i++)
@@ -753,12 +793,24 @@ namespace SolarFlight
                 var p = pattern.pickups[i];
                 if (p.isBoost)
                 {
-                    SpawnBoostPad(parent, new Vector3(half + p.lane, 0.1f, p.z), false);
+                    SpawnBoostPad(parent, new Vector3(half + p.lane * dir, 0.1f, p.z), false);
                 }
                 else
                 {
-                    SpawnCrystal(parent, new Vector3(half + p.lane, pickupFlightHeight, p.z));
+                    SpawnCrystal(parent, new Vector3(half + p.lane * dir, pickupFlightHeight, p.z));
                 }
+            }
+        }
+
+        private void SpawnBreather(Transform parent, ref DeterministicRandom rng)
+        {
+            if (crystalDiamondPrefab != null && rng.NextFloat() < 0.65f)
+            {
+                SpawnCrystal(parent, new Vector3(tileSize * 0.5f + rng.Range(-8f, 8f), pickupFlightHeight, rng.Range(24f, 60f)));
+            }
+            if (boostPadPrefab != null && rng.NextFloat() < 0.12f)
+            {
+                SpawnBoostPad(parent, new Vector3(tileSize * 0.5f + rng.Range(-10f, 10f), 0.1f, rng.Range(30f, 56f)), false);
             }
         }
 

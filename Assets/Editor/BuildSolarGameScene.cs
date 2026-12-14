@@ -16,7 +16,7 @@ namespace SolarFlight.Editor
     {
         private const string ScenePath = "Assets/Scenes/SolarFlight.unity";
 
-        private const int BuildVersion = 11;
+        private const int BuildVersion = 12;
 
         static BuildSolarGameScene()
         {
@@ -441,6 +441,8 @@ namespace SolarFlight.Editor
                 return null;
             }
             var inst = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+            var colliderBounds = new Bounds();
+            bool hasColliderBounds = false;
             foreach (var mr in inst.GetComponentsInChildren<MeshRenderer>())
             {
                 if (mats != null && mats.Length > 0)
@@ -451,9 +453,29 @@ namespace SolarFlight.Editor
                 }
                 if (addCollider)
                 {
-                    var mc = mr.gameObject.AddComponent<MeshCollider>();
-                    mc.convex = false;
+                    if (!hasColliderBounds)
+                    {
+                        colliderBounds = mr.bounds;
+                        hasColliderBounds = true;
+                    }
+                    else
+                    {
+                        colliderBounds.Encapsulate(mr.bounds);
+                    }
                 }
+            }
+            // A single box collider is far cheaper and more predictable for the
+            // trigger-based contact probe than per-mesh MeshColliders.
+            if (addCollider && hasColliderBounds)
+            {
+                Vector3 lossy = inst.transform.lossyScale;
+                var bc = inst.AddComponent<BoxCollider>();
+                bc.center = inst.transform.InverseTransformPoint(colliderBounds.center);
+                bc.size = new Vector3(
+                    colliderBounds.size.x / Mathf.Max(0.0001f, Mathf.Abs(lossy.x)),
+                    colliderBounds.size.y / Mathf.Max(0.0001f, Mathf.Abs(lossy.y)),
+                    colliderBounds.size.z / Mathf.Max(0.0001f, Mathf.Abs(lossy.z)));
+                bc.isTrigger = false;
             }
             if (isObstacle)
             {
@@ -710,6 +732,10 @@ namespace SolarFlight.Editor
             ctrl.leftWingTrail = leftTrail;
             ctrl.rightWingTrail = rightTrail;
             ctrl.pickupBurstParticles = burstPs;
+            // Keep the player inside the obstacle corridor so side scenery
+            // columns never turn into accidental, unreadable gameplay.
+            ctrl.clampLateralBounds = true;
+            ctrl.trackHalfWidth = 28f;
             return ctrl;
         }
 
