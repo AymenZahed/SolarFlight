@@ -13,6 +13,10 @@ namespace SolarFlight
         public float boostFov = 78f;
         public float fovLerpSpeed = 6.5f;
         public float rollFollowFactor = 0.22f;
+        [Tooltip("How much the camera look target leads into the current bank direction.")]
+        public float lateralAnticipation = 5f;
+        [Tooltip("Smoothing of the camera's own roll so rapid direction changes stay stable.")]
+        public float cameraRollSmoothing = 7f;
 
         [Header("Speed Feel")]
         [Tooltip("Extra FOV (degrees) added at top speed, before the boost bonus.")]
@@ -23,6 +27,10 @@ namespace SolarFlight
         public float lookAheadMin = 28f;
         public float lookAheadMax = 46f;
         public float boostKickSmooth = 6f;
+
+        [Header("Crash Feedback")]
+        [Tooltip("Extra FOV (degrees) added by crash shake for a short impact punch.")]
+        public float crashFovPunch = 7f;
 
         [Header("Obstacle Avoidance")]
         public LayerMask collisionMask = ~0;
@@ -39,6 +47,7 @@ namespace SolarFlight
         private Camera _cam;
         private float _shakeIntensity;
         private float _boostKick;
+        private float _camRoll;
 
         private void Awake()
         {
@@ -54,6 +63,7 @@ namespace SolarFlight
             if (_cam != null) _cam.fieldOfView = GetAspectAdjustedFov(baseFov);
             _shakeIntensity = 0f;
             _boostKick = 0f;
+            _camRoll = 0f;
         }
 
         private float GetAspectAdjustedFov(float verticalFovAtReference)
@@ -70,7 +80,7 @@ namespace SolarFlight
 
         public void AddShake(float amount)
         {
-            _shakeIntensity = Mathf.Max(_shakeIntensity, amount);
+            _shakeIntensity = Mathf.Max(_shakeIntensity, Mathf.Clamp(amount, 0f, 0.35f));
         }
 
         private void LateUpdate()
@@ -80,7 +90,8 @@ namespace SolarFlight
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
 
             float speedNorm = Mathf.Clamp01(target.CurrentSpeedNormalized);
-            _boostKick = Mathf.Lerp(_boostKick, target.IsBoosting ? 1f : 0f, 1f - Mathf.Exp(-boostKickSmooth * dt));
+            float boostT = Mathf.Clamp01(target.BoostBlend);
+            _boostKick = Mathf.Lerp(_boostKick, boostT, 1f - Mathf.Exp(-boostKickSmooth * dt));
 
             Vector3 desired = target.transform.position + followOffset - new Vector3(0f, 0f, boostCameraKick * _boostKick);
             Vector3 pos = transform.position;
@@ -102,28 +113,34 @@ namespace SolarFlight
 
             if (_shakeIntensity > 0.001f)
             {
-                pos += Random.insideUnitSphere * _shakeIntensity;
-                _shakeIntensity = Mathf.Max(0f, _shakeIntensity - dt * 1.8f);
+                // Horizontal/vertical shake only: rolling shake reads as instability
+                // and makes obstacles harder to judge.
+                pos += new Vector3(Random.Range(-1f, 1f), Random.Range(-1f, 1f), 0f) * _shakeIntensity;
+                _shakeIntensity = Mathf.Max(0f, _shakeIntensity - dt * 2.6f);
             }
 
             transform.position = pos;
 
-            // Frame-rate independent lateral look blend. Look further ahead at speed.
+            // Frame-rate independent lateral look blend. Look further ahead at speed
+            // and slightly anticipate the current bank so the next formation is readable.
             float lookAheadZ = Mathf.Lerp(lookAheadMin, lookAheadMax, speedNorm);
             float lookBlend = 1f - Mathf.Exp(-150f * dt);
+            float lateralLead = target.NormalizedBank * lateralAnticipation;
             Vector3 lookTarget = new Vector3(
-                Mathf.Lerp(pos.x, target.transform.position.x, lookBlend),
+                Mathf.Lerp(pos.x, target.transform.position.x + lateralLead, lookBlend),
                 target.transform.position.y + lookAheadOffset.y,
                 target.transform.position.z + lookAheadZ
             );
             Quaternion lookRot = Quaternion.LookRotation(lookTarget - pos, Vector3.up);
-            float bankRoll = -target.NormalizedBank * 14f * rollFollowFactor;
-            transform.rotation = lookRot * Quaternion.Euler(0f, 0f, bankRoll);
+            _camRoll = Mathf.Lerp(_camRoll, -target.NormalizedBank * 14f * rollFollowFactor,
+                1f - Mathf.Exp(-cameraRollSmoothing * dt));
+            transform.rotation = lookRot * Quaternion.Euler(0f, 0f, _camRoll);
 
             if (_cam != null)
             {
                 float speedFov = baseFov + speedFovBonus * speedNorm;
-                float targetFov = GetAspectAdjustedFov(target.IsBoosting ? boostFov : speedFov);
+                float blendedFov = Mathf.Lerp(speedFov, boostFov, boostT) + _shakeIntensity * crashFovPunch;
+                float targetFov = GetAspectAdjustedFov(blendedFov);
                 _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov, 1f - Mathf.Exp(-fovLerpSpeed * dt));
             }
         }

@@ -56,8 +56,23 @@ namespace SolarFlight
         [Header("Environment Zones")]
         public bool useZones = true;
 
+        [Header("Zone Landmarks")]
+        [Tooltip("Spawn large, non-colliding zone scenery (monoliths, canyon walls, ruins).")]
+        public bool useZoneLandmarks = true;
+        [Range(0f, 1f)] public float landmarkChance = 0.42f;
+        [Tooltip("How strongly neighbouring-zone structures blend in near a zone boundary.")]
+        public float landmarkTransitionBias = 1.3f;
+
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private MaterialPropertyBlock _mpb;
+
+        private int _lastPatternId = -1;
+        private int _secondLastPatternId = -1;
+
+        private MeshRenderer[] _backdropRenderers;
+        private Color[] _backdropBaseColors;
+        private MaterialPropertyBlock _backdropMpb;
+        private float _backdropTintTimer;
 
         private readonly Dictionary<Vector2Int, GameObject> _activeTiles = new Dictionary<Vector2Int, GameObject>();
         private readonly List<Vector2Int> _removeKeys = new List<Vector2Int>();
@@ -84,6 +99,7 @@ namespace SolarFlight
             tilesRadiusX = Mathf.Clamp(tilesRadiusX, 1, 2);
             tilesBehindZ = Mathf.Clamp(tilesBehindZ, 0, 1);
             tilesAheadZ = Mathf.Clamp(tilesAheadZ, 3, 6);
+            CacheBackdrop();
         }
 
         public void BuildPreviewChunksInEditor()
@@ -113,6 +129,8 @@ namespace SolarFlight
             _pendingRemovals.Clear();
             _queuedRemovals.Clear();
             _activeTiles.Clear();
+            _lastPatternId = -1;
+            _secondLastPatternId = -1;
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
                 SafeDestroy(transform.GetChild(i).gameObject);
@@ -154,6 +172,15 @@ namespace SolarFlight
             }
 
             ProcessPendingWork();
+
+            // Subtle horizon recolour as the player travels between zones. Throttled
+            // so it costs almost nothing and never flickers frame to frame.
+            _backdropTintTimer -= Time.deltaTime;
+            if (_backdropTintTimer <= 0f)
+            {
+                _backdropTintTimer = 0.25f;
+                UpdateBackdropTint(playerTransform.position.z);
+            }
         }
 
         private bool IsWithinRange(Vector2Int coord, Vector2Int center)
@@ -259,7 +286,7 @@ namespace SolarFlight
             float distance = Mathf.Max(0f, worldCenterZ);
             int stage = GetStage(distance);
 
-            ZoneSample zone;
+            ZoneSample zone = default;
             if (useZones)
             {
                 DesertZoneSystem.Evaluate(distance, out zone);
@@ -272,6 +299,8 @@ namespace SolarFlight
                 zone.rockDensity = 1f;
                 zone.grassDensity = 1f;
                 zone.edgeRockBias = 0f;
+                zone.neighbourZone = DesertZone.OpenDesert;
+                zone.neighbourWeight = 0f;
             }
 
             // Deterministic per-tile RNG; never mutates UnityEngine.Random.
@@ -284,6 +313,7 @@ namespace SolarFlight
             bool introAhead = coord.x == 0 && coord.y == 1;
 
             PopulateScenery(tile.transform, ref rng, zone, introCenter || introAhead);
+            PopulateZoneLandmarks(tile.transform, ref rng, zone, introCenter || introAhead);
 
             if (introAhead)
             {
@@ -291,7 +321,7 @@ namespace SolarFlight
             }
             else if (!introCenter)
             {
-                PopulatePattern(tile.transform, coord, stage, ref rng);
+                PopulatePattern(tile.transform, coord, stage, zone, ref rng);
             }
 
             _activeTiles[coord] = tile;
@@ -474,6 +504,201 @@ namespace SolarFlight
             }
         }
 
+        /// <summary>
+        /// Builds large, readable zone landmarks from the existing obstacle meshes.
+        /// They are purely decorative: colliders are disabled and they are pushed
+        /// outside the flight band so they can never create an unfair obstacle.
+        /// Near a boundary the neighbouring zone's structures blend in gradually.
+        /// </summary>
+        private void PopulateZoneLandmarks(Transform parent, ref DeterministicRandom rng, ZoneSample zone, bool keepClear)
+        {
+            if (!useZoneLandmarks || keepClear) return;
+            if (rng.NextFloat() > landmarkChance) return;
+
+            DesertZone style = zone.zone;
+            if (zone.neighbourWeight > 0f && rng.NextFloat() < zone.neighbourWeight * landmarkTransitionBias)
+            {
+                style = zone.neighbourZone;
+            }
+
+            float half = tileSize * 0.5f;
+            float side = rng.NextFloat() < 0.5f ? -1f : 1f;
+            float x = half + side * rng.Range(33f, 39f);
+            float z = rng.Range(12f, tileSize - 12f);
+
+            switch (style)
+            {
+                case DesertZone.OpenDesert:
+                    if (rng.NextFloat() < 0.55f)
+                    {
+                        if (obeliskPrefab == null) break;
+                        float s = rng.Range(1.3f, 1.9f);
+                        SpawnDecoration(obeliskPrefab, parent, new Vector3(x, 0f, z),
+                            Quaternion.Euler(0f, rng.Range(0f, 360f), 0f),
+                            new Vector3(s * 0.8f, s * 1.6f, s * 0.8f));
+                    }
+                    else
+                    {
+                        SpawnLandmarkRocks(parent, ref rng, x, z, rng.Range(1, 3), 1.6f, 2.6f);
+                    }
+                    break;
+
+                case DesertZone.RockyDesert:
+                    SpawnLandmarkRocks(parent, ref rng, x, z, rng.Range(2, 5), 2.0f, 3.4f);
+                    break;
+
+                case DesertZone.AncientMonoliths:
+                {
+                    int count = rng.Range(1, 4);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var prefab = (rng.NextFloat() < 0.6f || tiltedPillarPrefab == null) ? obeliskPrefab : tiltedPillarPrefab;
+                        if (prefab == null) break;
+                        float dx = i == 0 ? 0f : rng.Range(-3f, 3f);
+                        float dz = i == 0 ? 0f : rng.Range(-16f, 16f);
+                        float sxz = rng.Range(1.4f, 2.3f);
+                        float sy = rng.Range(3.0f, 5.2f);
+                        SpawnDecoration(prefab, parent,
+                            new Vector3(Mathf.Clamp(x + dx, 3f, tileSize - 3f), 0f, Mathf.Clamp(z + dz, 8f, tileSize - 8f)),
+                            Quaternion.Euler(0f, rng.Range(0f, 360f), 0f),
+                            new Vector3(sxz, sy, sxz));
+                    }
+                    break;
+                }
+
+                case DesertZone.Canyon:
+                {
+                    // Solid-looking walls on both flanks sell the canyon depth.
+                    for (int i = 0; i < 2; i++)
+                    {
+                        float sSide = i == 0 ? -1f : 1f;
+                        float wallX = half + sSide * rng.Range(33f, 39f);
+                        float wallZ = z + rng.Range(-10f, 10f);
+                        SpawnLandmarkRocks(parent, ref rng, wallX, wallZ, 2, 3.0f, 5.0f);
+                    }
+                    break;
+                }
+
+                case DesertZone.SolarRuins:
+                {
+                    int count = rng.Range(2, 5);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var prefab = i % 3 == 0 ? obeliskPrefab
+                            : (i % 3 == 1 ? hollowDiamondPrefab : steppedPrismPrefab);
+                        if (prefab == null) continue;
+                        float sSide = (i % 2 == 0) ? 1f : -1f;
+                        float rx = half + sSide * rng.Range(32f, 40f);
+                        float rz = Mathf.Clamp(z + rng.Range(-18f, 18f), 8f, tileSize - 8f);
+                        float s = rng.Range(1.6f, 2.6f);
+                        SpawnDecoration(prefab, parent, new Vector3(rx, 0f, rz),
+                            Quaternion.Euler(0f, rng.Range(15f, 55f), 0f),
+                            new Vector3(s, s * rng.Range(1.1f, 1.8f), s));
+                    }
+                    break;
+                }
+            }
+        }
+
+        private void SpawnLandmarkRocks(Transform parent, ref DeterministicRandom rng, float x, float z,
+            int count, float minScale, float maxScale)
+        {
+            if (rockPrefabs == null || rockPrefabs.Length == 0) return;
+            for (int i = 0; i < count; i++)
+            {
+                var prefab = rockPrefabs[rng.Range(0, rockPrefabs.Length)];
+                if (prefab == null) continue;
+                float s = rng.Range(minScale, maxScale);
+                SpawnDecoration(prefab, parent,
+                    new Vector3(Mathf.Clamp(x + rng.Range(-5f, 5f), 2f, tileSize - 2f), -0.1f,
+                        Mathf.Clamp(z + rng.Range(-7f, 7f), 6f, tileSize - 6f)),
+                    Quaternion.Euler(0f, rng.Range(0f, 360f), 0f),
+                    new Vector3(s, s * rng.Range(0.8f, 1.6f), s));
+            }
+        }
+
+        private GameObject SpawnDecoration(GameObject prefab, Transform parent, Vector3 localPos,
+            Quaternion localRot, Vector3 localScale)
+        {
+            if (prefab == null) return null;
+            var go = Instantiate(prefab, parent);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = localRot;
+            go.transform.localScale = localScale;
+            go.tag = "Untagged";
+            SetLayerRecursive(go, 0);
+            DisableCollidersRecursive(go);
+            return go;
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            var t = go.transform;
+            for (int i = 0; i < t.childCount; i++)
+            {
+                SetLayerRecursive(t.GetChild(i).gameObject, layer);
+            }
+        }
+
+        private static void DisableCollidersRecursive(GameObject go)
+        {
+            var collider = go.GetComponent<Collider>();
+            if (collider != null) collider.enabled = false;
+            var body = go.GetComponent<Rigidbody>();
+            if (body != null)
+            {
+                body.isKinematic = true;
+                body.detectCollisions = false;
+            }
+            var t = go.transform;
+            for (int i = 0; i < t.childCount; i++)
+            {
+                DisableCollidersRecursive(t.GetChild(i).gameObject);
+            }
+        }
+
+        private void CacheBackdrop()
+        {
+            if (horizonBackdrop == null) return;
+            _backdropRenderers = horizonBackdrop.GetComponentsInChildren<MeshRenderer>(true);
+            if (_backdropRenderers == null || _backdropRenderers.Length == 0) return;
+
+            _backdropBaseColors = new Color[_backdropRenderers.Length];
+            for (int i = 0; i < _backdropRenderers.Length; i++)
+            {
+                var mat = _backdropRenderers[i].sharedMaterial;
+                _backdropBaseColors[i] = mat != null && mat.HasProperty(BaseColorId)
+                    ? mat.GetColor(BaseColorId)
+                    : Color.white;
+            }
+            _backdropMpb = new MaterialPropertyBlock();
+            _backdropTintTimer = 0f;
+        }
+
+        private void UpdateBackdropTint(float worldZ)
+        {
+            if (!useZones) return;
+            if (_backdropRenderers == null)
+            {
+                CacheBackdrop();
+                if (_backdropRenderers == null) return;
+            }
+
+            DesertZoneSystem.Evaluate(Mathf.Max(0f, worldZ), out ZoneSample zone);
+            Color horizonTint = Color.Lerp(new Color(0.46f, 0.39f, 0.38f), zone.groundTint, 0.55f);
+            for (int i = 0; i < _backdropRenderers.Length; i++)
+            {
+                var renderer = _backdropRenderers[i];
+                if (renderer == null) continue;
+                Color color = Color.Lerp(_backdropBaseColors[i], horizonTint, 0.6f);
+                color.a = _backdropBaseColors[i].a;
+                _backdropMpb.Clear();
+                _backdropMpb.SetColor(BaseColorId, color);
+                renderer.SetPropertyBlock(_backdropMpb);
+            }
+        }
+
         private void SpawnIntroSightline(Transform parent)
         {
             // Tile (0,1) center is local (40, 0, 40) -> world (0, 0, 80)
@@ -487,7 +712,7 @@ namespace SolarFlight
             SpawnCrystal(parent, new Vector3(52f, pickupFlightHeight, 44f));
         }
 
-        private void PopulatePattern(Transform parent, Vector2Int coord, int stage, ref DeterministicRandom rng)
+        private void PopulatePattern(Transform parent, Vector2Int coord, int stage, ZoneSample zone, ref DeterministicRandom rng)
         {
             if (rng.NextFloat() > GetObstacleChance(stage))
             {
@@ -500,8 +725,18 @@ namespace SolarFlight
                 return;
             }
 
-            var pattern = ObstaclePatternLibrary.Pick(stage, ref rng);
+            // Near a zone boundary, patterns from the neighbouring zone gradually
+            // take over instead of switching instantly at the tile edge.
+            DesertZone patternZone = zone.zone;
+            if (zone.neighbourWeight > 0f && rng.NextFloat() < zone.neighbourWeight * landmarkTransitionBias)
+            {
+                patternZone = zone.neighbourZone;
+            }
+
+            var pattern = ObstaclePatternLibrary.Pick(stage, patternZone, _lastPatternId, _secondLastPatternId, ref rng);
             if (pattern == null) return;
+            _secondLastPatternId = _lastPatternId;
+            _lastPatternId = pattern.id;
 
             float half = tileSize * 0.5f;
 

@@ -22,6 +22,12 @@ namespace SolarFlight
         public Light sunLight;
         public Material skyboxMaterial;
 
+        [Header("Start Audio")]
+        [Tooltip("Played once when the first run starts. Leave empty for no start audio.")]
+        public AudioClip startAudio;
+        [Range(0f, 1f)] public float startAudioVolume = 0.9f;
+        public AudioSource startAudioSource;
+
         [Header("Solar Charge Settings")]
         [Range(0f, 100f)] public float maxSolarCharge = 100f;
         public float startSolarCharge = 72f;
@@ -62,6 +68,7 @@ namespace SolarFlight
         private float _sunPitchCurrent;
         private float _shadowCheckTimer;
         private bool _shadowCheckCached;
+        private bool _hasPlayedStartAudio;
 
         private void Awake()
         {
@@ -71,6 +78,7 @@ namespace SolarFlight
                 return;
             }
             Instance = this;
+            EnsureStartAudioSource();
             BestScore = PlayerPrefs.GetInt(BestScoreKey, 0);
 
 #if UNITY_ANDROID || UNITY_IOS
@@ -196,8 +204,29 @@ namespace SolarFlight
             if (cameraRig != null) cameraRig.SnapToTarget();
         }
 
+        private void EnsureStartAudioSource()
+        {
+            if (startAudioSource != null) return;
+            startAudioSource = GetComponent<AudioSource>();
+            if (startAudioSource == null) startAudioSource = gameObject.AddComponent<AudioSource>();
+            startAudioSource.playOnAwake = false;
+            startAudioSource.loop = false;
+            startAudioSource.spatialBlend = 0f; // 2D, follows the camera listener
+            startAudioSource.volume = Mathf.Clamp01(startAudioVolume);
+        }
+
+        /// <summary>Plays the start clip one time only (first run start of the session).</summary>
+        public void PlayStartAudioOnce()
+        {
+            if (_hasPlayedStartAudio || startAudio == null) return;
+            EnsureStartAudioSource();
+            startAudioSource.PlayOneShot(startAudio, Mathf.Clamp01(startAudioVolume));
+            _hasPlayedStartAudio = true;
+        }
+
         public void StartRun()
         {
+            PlayStartAudioOnce();
             Phase = GamePhase.Playing;
             Score = 0f;
             Multiplier = 1;

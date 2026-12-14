@@ -86,6 +86,10 @@ namespace SolarFlight
         public float rockDensity;
         public float grassDensity;
         public float edgeRockBias;
+        /// <summary>Zone we are blending toward (equals zone when not in a blend band).</summary>
+        public DesertZone neighbourZone;
+        /// <summary>0 outside a blend band, up to 0.5 at the exact boundary.</summary>
+        public float neighbourWeight;
     }
 
     /// <summary>
@@ -177,12 +181,14 @@ namespace SolarFlight
             }
 
             // Blend FROM b (neighbour) TO a (current) as k goes 0 -> 1.
-            sample.zone = cur == 0 ? DesertZone.OpenDesert : a.zone;
+            sample.zone = a.zone;
             sample.groundTint = Color.Lerp(b.groundTint, a.groundTint, k);
             sample.treeDensity = Mathf.Lerp(b.treeDensity, a.treeDensity, k);
             sample.rockDensity = Mathf.Lerp(b.rockDensity, a.rockDensity, k);
             sample.grassDensity = Mathf.Lerp(b.grassDensity, a.grassDensity, k);
             sample.edgeRockBias = Mathf.Lerp(b.edgeRockBias, a.edgeRockBias, k);
+            sample.neighbourZone = b.zone;
+            sample.neighbourWeight = Mathf.Clamp01(1f - k);
         }
     }
 }

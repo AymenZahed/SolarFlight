@@ -11,6 +11,8 @@ namespace SolarFlight
         public float speedRampPerSecond = 0.55f;
         public float boostSpeedMultiplier = 1.52f;
         public float boostDuration = 2.2f;
+        [Tooltip("How quickly the boost speed/FX fade in and out. Lower = softer transitions.")]
+        public float boostBlendSpeed = 7f;
 
         [Header("Lateral Steering (Infinite X)")]
         public float lateralSpeed = 40f;
@@ -35,6 +37,10 @@ namespace SolarFlight
         public float propellerSpinSpeed = 1600f;
         [Tooltip("How quickly the plane's bank/yaw visually follows steering. Higher = snappier.")]
         public float visualBankSmoothing = 14f;
+        [Tooltip("Smoothing for the extra visual roll lead driven by raw steer input.")]
+        public float visualSteerSmoothing = 10f;
+        [Tooltip("Smoothing for pitch changes from speed and boost.")]
+        public float visualPitchSmoothing = 7f;
 
         [Header("Mouse & Touch Steering")]
         public float mouseSensitivity = 0.02f;
@@ -46,6 +52,8 @@ namespace SolarFlight
         public float CurrentForwardSpeed { get; private set; }
         public float NormalizedBank { get; private set; }
         public bool IsBoosting => _boostTimer > 0f;
+        /// <summary>Smoothed 0..1 boost amount; used by VFX and the camera.</summary>
+        public float BoostBlend => _boostBlend;
 
         /// <summary>0 at base speed, 1 at boosted top speed. Used by the camera for lookahead/FOV.</summary>
         public float CurrentSpeedNormalized =>
@@ -64,9 +72,12 @@ namespace SolarFlight
         private Rigidbody _rb;
         private float _steerInput;
         private float _boostMultiplier = 1f;
+        private float _boostBlend;
         private float _steerLockTimer;
         private float _mouseAxis;
         private float _visualBank;
+        private float _visualSteer;
+        private float _visualPitch;
         private int _obstacleLayer = -1;
 
         private void Awake()
@@ -109,8 +120,11 @@ namespace SolarFlight
             CurrentForwardSpeed = startFlying ? baseSpeed : 0f;
             _boostTimer = 0f;
             _boostMultiplier = 1f;
+            _boostBlend = 0f;
             NormalizedBank = 0f;
             _visualBank = 0f;
+            _visualSteer = 0f;
+            _visualPitch = 0f;
             _steerInput = 0f;
             _mouseAxis = 0f;
             _steerLockTimer = startFlying ? inputLockAfterLaunch : 0f;
@@ -203,15 +217,13 @@ namespace SolarFlight
                 _steerInput = ReadSteerInput(dt);
             }
 
-            if (_boostTimer > 0f)
-            {
-                _boostTimer -= dt;
-                _boostMultiplier = Mathf.Lerp(1f, boostSpeedMultiplier, Mathf.Clamp01(_boostTimer / 0.4f));
-            }
-            else
-            {
-                _boostMultiplier = 1f;
-            }
+            if (_boostTimer > 0f) _boostTimer -= dt;
+
+            // Smoothly ease the boost in/out instead of snapping the multiplier at
+            // pickup or expiry; this keeps speed, camera FOV and VFX in sync.
+            float boostTarget = _boostTimer > 0f ? 1f : 0f;
+            _boostBlend = Mathf.Lerp(_boostBlend, boostTarget, 1f - Mathf.Exp(-boostBlendSpeed * dt));
+            _boostMultiplier = Mathf.Lerp(1f, boostSpeedMultiplier, _boostBlend);
 
             UpdateVisualModel();
             UpdateSpeedLines();
@@ -270,11 +282,19 @@ namespace SolarFlight
             // "lean" animation never snaps or micro-stutters when steering L/R.
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             _visualBank = Mathf.Lerp(_visualBank, NormalizedBank, 1f - Mathf.Exp(-visualBankSmoothing * dt));
+            _visualSteer = Mathf.Lerp(_visualSteer, _steerInput, 1f - Mathf.Exp(-visualSteerSmoothing * dt));
 
-            float roll = -_visualBank * maxBankAngle - _steerInput * steerRollLead;
-            float yaw = _visualBank * maxYawAngle;
-            float pitch = (IsBoosting ? -maxPitchAngle : 0f) - Mathf.Abs(_visualBank) * 2.5f;
-            visualModel.localRotation = Quaternion.Euler(pitch, yaw, roll);
+            // Speed pitch: nose up when slow, gently nose down at high speed.
+            float speedPitch = Mathf.Lerp(-maxPitchAngle * 0.45f, maxPitchAngle * 0.55f,
+                Mathf.Clamp01(CurrentSpeedNormalized));
+            float targetPitch = speedPitch
+                - _boostBlend * maxPitchAngle * 0.8f
+                - Mathf.Abs(_visualBank) * 1.5f;
+            _visualPitch = Mathf.Lerp(_visualPitch, targetPitch, 1f - Mathf.Exp(-visualPitchSmoothing * dt));
+
+            float roll = -_visualBank * maxBankAngle - _visualSteer * steerRollLead;
+            float yaw = _visualBank * maxYawAngle + _visualSteer * 2f;
+            visualModel.localRotation = Quaternion.Euler(_visualPitch, yaw, roll);
         }
 
         private float ReadSteerInput(float dt)
@@ -336,7 +356,7 @@ namespace SolarFlight
         {
             if (speedLinesParticles == null) return;
             var emission = speedLinesParticles.emission;
-            emission.rateOverTime = IsBoosting ? 75f : 26f;
+            emission.rateOverTime = Mathf.Lerp(26f, 75f, _boostBlend);
         }
 
         private void ClearTrails()

@@ -16,7 +16,7 @@ namespace SolarFlight.Editor
     {
         private const string ScenePath = "Assets/Scenes/SolarFlight.unity";
 
-        private const int BuildVersion = 9;
+        private const int BuildVersion = 11;
 
         static BuildSolarGameScene()
         {
@@ -44,6 +44,7 @@ namespace SolarFlight.Editor
             EnsureDir("Assets/Prefabs/Obstacles");
             EnsureDir("Assets/Prefabs/Environment");
             EnsureDir("Assets/Prefabs/Pickups");
+            EnsureDir("Assets/Audio");
             EnsureDir("Assets/Scenes");
 
             ConfigureTagAndLayer("Obstacle");
@@ -163,6 +164,21 @@ namespace SolarFlight.Editor
             gm.hud = hud;
             gm.sunLight = sunLight;
             gm.skyboxMaterial = matSkybox;
+            // One-shot start audio (plays once when the first run starts).
+            AssetDatabase.ImportAsset("Assets/Audio/audio_game.mp3", ImportAssetOptions.ForceUpdate);
+            var startAudio = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Audio/audio_game.mp3");
+            gm.startAudio = startAudio;
+            gm.startAudioVolume = 0.9f;
+            if (startAudio == null)
+            {
+                Debug.LogWarning("[SolarFlight] Start audio clip not found at Assets/Audio/audio_game.mp3");
+            }
+            var startAudioSource = gmGo.AddComponent<AudioSource>();
+            startAudioSource.playOnAwake = false;
+            startAudioSource.loop = false;
+            startAudioSource.spatialBlend = 0f;
+            startAudioSource.volume = gm.startAudioVolume;
+            gm.startAudioSource = startAudioSource;
             // Only real occluders participate in the sunlight shadow test (scenery +
             // obstacles), never the aircraft itself or unrelated colliders.
             gm.shadowOccluderMask = (1 << 0) | (1 << LayerMask.NameToLayer("Obstacle"));
@@ -181,6 +197,45 @@ namespace SolarFlight.Editor
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[SolarFlight] Successfully built scene and prefabs at " + ScenePath);
+        }
+
+        [MenuItem("SolarFlight/Build Android APK")]
+        public static void BuildAndroidApk()
+        {
+            BuildAll();
+
+            string identifier = PlayerSettings.GetApplicationIdentifier(BuildTargetGroup.Android);
+            if (string.IsNullOrEmpty(identifier) ||
+                identifier.IndexOf("template", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Android, "com.solarstudio.solarhorizon");
+            }
+
+            if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android))
+            {
+                throw new System.Exception("Failed to switch the active build target to Android.");
+            }
+
+            string outputPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "build", "SolarHorizon.apk"));
+            string outputDir = Path.GetDirectoryName(outputPath);
+            if (!Directory.Exists(outputDir)) Directory.CreateDirectory(outputDir);
+
+            var options = new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = outputPath,
+                target = BuildTarget.Android,
+                options = BuildOptions.None
+            };
+
+            var report = BuildPipeline.BuildPlayer(options);
+            var summary = report.summary;
+            if (summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+            {
+                throw new System.Exception($"Android build failed: {summary.result} ({summary.totalErrors} error(s)). See the build log.");
+            }
+
+            Debug.Log($"[SolarFlight] Android APK built at {outputPath} ({summary.totalSize / (1024 * 1024)} MB)");
         }
 
         private static void EnsureDir(string path)
