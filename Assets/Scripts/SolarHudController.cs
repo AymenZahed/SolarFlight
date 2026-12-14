@@ -6,18 +6,14 @@ namespace SolarFlight
     public class SolarHudController : MonoBehaviour
     {
         [Header("HUD Elements")]
+        public GameObject hudRoot;
+        public Button pauseButton;
         public Text scoreValueText;
         public Text multiplierValueText;
         public Image solarFillBar;
         public Text shadowWarningText;
         public Image comboFillBar;
         public Text boostLabel;
-
-        [Header("Overlays")]
-        public GameObject titlePanel;
-        public GameObject gameOverPanel;
-        public Text gameOverReasonText;
-        public Text gameOverStatsText;
 
         [Header("Colors")]
         public Color normalBarColor = new Color(0.95f, 0.96f, 0.98f, 0.92f);
@@ -27,7 +23,6 @@ namespace SolarFlight
 
         private const float RefreshInterval = 0.08f;
 
-        private string _gameOverReason = "RUN ENDED";
         private float _refreshTimer;
         private int _lastScore = int.MinValue;
         private int _lastMultiplier = int.MinValue;
@@ -36,14 +31,12 @@ namespace SolarFlight
         private bool _lastLowOrShadow;
         private bool _lastBoosting;
         private bool _lastBoostLabelVisible;
-        private GamePhase _lastPhase = (GamePhase)(-1);
-        private int _lastGameOverScore = int.MinValue;
         private float _lastCombo = -1f;
         private float _lastCrystalFeedback = -1f;
 
-        public void SetGameOverReason(string reason)
+        public void SetVisible(bool visible)
         {
-            _gameOverReason = reason;
+            if (hudRoot != null) hudRoot.SetActive(visible);
         }
 
         public void Refresh(SolarGameManager gm)
@@ -134,28 +127,6 @@ namespace SolarFlight
                 {
                     _lastShadowVisible = showShadow;
                     shadowWarningText.enabled = showShadow;
-                }
-            }
-
-            if (gm.Phase != _lastPhase)
-            {
-                _lastPhase = gm.Phase;
-                if (titlePanel != null) titlePanel.SetActive(gm.Phase == GamePhase.Title);
-                if (gameOverPanel != null) gameOverPanel.SetActive(gm.Phase == GamePhase.GameOver);
-            }
-
-            if (gm.Phase == GamePhase.GameOver)
-            {
-                if (gameOverReasonText != null && gameOverReasonText.text != _gameOverReason)
-                {
-                    gameOverReasonText.text = _gameOverReason;
-                }
-                if (gameOverStatsText != null && score != _lastGameOverScore)
-                {
-                    _lastGameOverScore = score;
-                    gameOverStatsText.text =
-                        $"SCORE: {score:N0}    |    BEST: {gm.BestScore:N0}\n" +
-                        $"DISTANCE: {Mathf.RoundToInt(gm.Distance):N0} m    |    MAX MULT: x{gm.MaxMultiplierThisRun}";
                 }
             }
         }

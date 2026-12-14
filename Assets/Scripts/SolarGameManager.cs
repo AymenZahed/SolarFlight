@@ -1,13 +1,14 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace SolarFlight
 {
     public enum GamePhase
     {
-        Title,
+        MainMenu,
+        AircraftLobby,
         Playing,
-        GameOver
+        Paused,
+        Results
     }
 
     public class SolarGameManager : MonoBehaviour
@@ -45,7 +46,7 @@ namespace SolarFlight
         public Color daySunColor = new Color(1.0f, 0.86f, 0.62f, 1f);
         public Color duskSunColor = new Color(0.95f, 0.45f, 0.24f, 1f);
 
-        public GamePhase Phase { get; private set; } = GamePhase.Title;
+        public GamePhase Phase { get; private set; } = GamePhase.MainMenu;
         public float Score { get; private set; }
         public int Multiplier { get; private set; } = 1;
         public float SolarCharge { get; private set; }
@@ -53,7 +54,16 @@ namespace SolarFlight
         public bool IsInShadow { get; private set; }
         public int BestScore { get; private set; }
         public int MaxMultiplierThisRun { get; private set; } = 1;
+        public int CrystalsCollected { get; private set; }
         public float ComboTimeRemaining { get; private set; }
+        public int LastRunScore { get; private set; }
+        public int LastRunDistance { get; private set; }
+        public int LastRunCrystals { get; private set; }
+        public int LastRunMaxMultiplier { get; private set; } = 1;
+        public bool LastRunWasRecord { get; private set; }
+        public bool IsRunActive => Phase == GamePhase.Playing;
+        /// <summary>Raised once when a flight ends. Argument is the reason shown on results.</summary>
+        public event System.Action<string> RunEnded;
         /// <summary>0..1 progress of the crystal combo window (1 = just collected).</summary>
         public float ComboNormalized => Mathf.Clamp01(ComboTimeRemaining / CrystalComboDuration);
         public float SolarNormalized => Mathf.Clamp01(SolarCharge / Mathf.Max(1f, maxSolarCharge));
@@ -80,6 +90,7 @@ namespace SolarFlight
             Instance = this;
             EnsureStartAudioSource();
             BestScore = PlayerPrefs.GetInt(BestScoreKey, 0);
+            GameSettings.Load();
 
 #if UNITY_ANDROID || UNITY_IOS
             QualitySettings.vSyncCount = 0;
@@ -103,11 +114,6 @@ namespace SolarFlight
             RenderSettings.fogEndDistance = 420f;
         }
 
-        private void Start()
-        {
-            EnterTitleState();
-        }
-
         private void OnDestroy()
         {
             if (Instance == this)
@@ -121,8 +127,6 @@ namespace SolarFlight
             float feedbackDt = Time.deltaTime;
             CrystalFeedback = Mathf.MoveTowards(CrystalFeedback, 0f, feedbackDt * 2.5f);
             BoostFeedback = Mathf.MoveTowards(BoostFeedback, 0f, feedbackDt * 2f);
-
-            HandleGlobalInput();
 
             if (Phase == GamePhase.Playing && player != null)
             {
@@ -141,7 +145,7 @@ namespace SolarFlight
                     TriggerGameOver("OUT OF SOLAR POWER");
                 }
             }
-            else if (Phase == GamePhase.Title)
+            else if (Phase == GamePhase.MainMenu || Phase == GamePhase.AircraftLobby)
             {
                 UpdateAtmosphere(Time.deltaTime);
             }
@@ -152,42 +156,9 @@ namespace SolarFlight
             }
         }
 
-        private void HandleGlobalInput()
+        /// <summary>Resets run statistics without touching scene objects.</summary>
+        private void ResetRunStats()
         {
-            bool triggerPressed = false;
-            if (Keyboard.current != null)
-            {
-                if (Keyboard.current.spaceKey.wasPressedThisFrame ||
-                    Keyboard.current.enterKey.wasPressedThisFrame ||
-                    (Phase == GamePhase.GameOver && Keyboard.current.rKey.wasPressedThisFrame))
-                {
-                    triggerPressed = true;
-                }
-            }
-            if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame && Phase != GamePhase.Playing)
-            {
-                triggerPressed = true;
-            }
-            if (Touchscreen.current != null && Touchscreen.current.primaryTouch.press.wasPressedThisFrame)
-            {
-                triggerPressed = true;
-            }
-            if (Gamepad.current != null && Gamepad.current.buttonSouth.wasPressedThisFrame)
-            {
-                triggerPressed = true;
-            }
-
-            if (!triggerPressed) return;
-
-            if (Phase == GamePhase.Title || Phase == GamePhase.GameOver)
-            {
-                StartRun();
-            }
-        }
-
-        public void EnterTitleState()
-        {
-            Phase = GamePhase.Title;
             Score = 0f;
             Multiplier = 1;
             SolarCharge = startSolarCharge;
@@ -196,12 +167,19 @@ namespace SolarFlight
             _shadowExposureTimer = 0f;
             ComboTimeRemaining = 0f;
             MaxMultiplierThisRun = 1;
+            CrystalsCollected = 0;
             CrystalFeedback = 0f;
             BoostFeedback = 0f;
+        }
 
-            if (player != null) player.ResetForRun(false);
-            if (worldGenerator != null) worldGenerator.ResetWorld(0f);
-            if (cameraRig != null) cameraRig.SnapToTarget();
+        /// <summary>Menu/lobby state. Gameplay objects are managed by GameFlowManager.</summary>
+        public void EnterMenuState(GamePhase menuPhase)
+        {
+            if (menuPhase != GamePhase.MainMenu && menuPhase != GamePhase.AircraftLobby) return;
+            Phase = menuPhase;
+            Time.timeScale = 1f;
+            ResetRunStats();
+            LastRunWasRecord = false;
         }
 
         private void EnsureStartAudioSource()
@@ -220,33 +198,57 @@ namespace SolarFlight
         {
             if (_hasPlayedStartAudio || startAudio == null) return;
             EnsureStartAudioSource();
-            startAudioSource.PlayOneShot(startAudio, Mathf.Clamp01(startAudioVolume));
+            float volume = Mathf.Clamp01(startAudioVolume * GameSettings.SfxVolume);
+            startAudioSource.PlayOneShot(startAudio, volume);
             _hasPlayedStartAudio = true;
         }
 
         public void StartRun()
         {
+            Time.timeScale = 1f;
             PlayStartAudioOnce();
             Phase = GamePhase.Playing;
-            Score = 0f;
-            Multiplier = 1;
-            SolarCharge = startSolarCharge;
-            Distance = 0f;
-            IsInShadow = false;
-            _shadowExposureTimer = 0f;
-            ComboTimeRemaining = 0f;
-            MaxMultiplierThisRun = 1;
-            CrystalFeedback = 0f;
-            BoostFeedback = 0f;
+            LastRunWasRecord = false;
+            ResetRunStats();
 
-            if (player != null) player.ResetForRun(true);
-            if (worldGenerator != null) worldGenerator.ResetWorld(0f);
-            if (cameraRig != null) cameraRig.SnapToTarget();
+            if (player != null)
+            {
+                player.gameObject.SetActive(true);
+                player.SetControlEnabled(true);
+                player.ResetForRun(true);
+            }
+            if (worldGenerator != null)
+            {
+                worldGenerator.gameObject.SetActive(true);
+                worldGenerator.ResetWorld(0f);
+            }
+            if (cameraRig != null)
+            {
+                cameraRig.gameObject.SetActive(true);
+                cameraRig.SnapToTarget();
+            }
+        }
+
+        public void PauseRun()
+        {
+            if (Phase != GamePhase.Playing) return;
+            Phase = GamePhase.Paused;
+            if (player != null) player.SetControlEnabled(false);
+            Time.timeScale = 0f;
+        }
+
+        public void ResumeRun()
+        {
+            if (Phase != GamePhase.Paused) return;
+            Time.timeScale = 1f;
+            Phase = GamePhase.Playing;
+            if (player != null) player.SetControlEnabled(true);
         }
 
         public void AddCrystalPickup()
         {
             if (Phase != GamePhase.Playing) return;
+            CrystalsCollected++;
             Multiplier = Mathf.Min(25, Multiplier + 1);
             MaxMultiplierThisRun = Mathf.Max(MaxMultiplierThisRun, Multiplier);
             ComboTimeRemaining = CrystalComboDuration;
@@ -273,16 +275,26 @@ namespace SolarFlight
 
         private void TriggerGameOver(string reason)
         {
-            Phase = GamePhase.GameOver;
-            int finalInt = Mathf.RoundToInt(Score);
-            if (finalInt > BestScore)
+            if (Phase != GamePhase.Playing) return;
+
+            Phase = GamePhase.Results;
+            if (player != null) player.OnCrashed();
+
+            LastRunScore = Mathf.RoundToInt(Score);
+            LastRunDistance = Mathf.RoundToInt(Distance);
+            LastRunCrystals = CrystalsCollected;
+            LastRunMaxMultiplier = MaxMultiplierThisRun;
+            LastRunWasRecord = LastRunScore > BestScore;
+
+            if (LastRunWasRecord)
             {
-                BestScore = finalInt;
+                BestScore = LastRunScore;
                 PlayerPrefs.SetInt(BestScoreKey, BestScore);
                 PlayerPrefs.Save();
             }
-            if (player != null) player.OnCrashed();
-            if (hud != null) hud.SetGameOverReason(reason);
+
+            GameSettings.PulseHaptic();
+            RunEnded?.Invoke(reason);
         }
 
         private void UpdateCrystalCombo(float dt)

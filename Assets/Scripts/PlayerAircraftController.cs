@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 namespace SolarFlight
@@ -67,6 +68,7 @@ namespace SolarFlight
         private float _boostTimer;
         private float _bobTime;
         private bool _isFlying;
+        private bool _controlEnabled = true;
         private Transform _propellerTransform;
         private Vector3 _initialPos;
         private Rigidbody _rb;
@@ -169,6 +171,19 @@ namespace SolarFlight
             }
         }
 
+        /// <summary>Lets the flow manager freeze steering while paused or in menus.</summary>
+        public void SetControlEnabled(bool enabled)
+        {
+            _controlEnabled = enabled;
+            if (!enabled)
+            {
+                _steerInput = 0f;
+                _steerVelocity = 0f;
+                _mouseAxis = 0f;
+                NormalizedBank = 0f;
+            }
+        }
+
         public void ApplySpeedBoost()
         {
             _boostTimer = boostDuration;
@@ -195,8 +210,10 @@ namespace SolarFlight
 
             if (!_isFlying)
             {
-                // Gentle idle hover on title screen
-                if (SolarGameManager.Instance != null && SolarGameManager.Instance.Phase == GamePhase.Title)
+                // Gentle idle hover on menu screens
+                if (SolarGameManager.Instance != null &&
+                    (SolarGameManager.Instance.Phase == GamePhase.MainMenu ||
+                     SolarGameManager.Instance.Phase == GamePhase.AircraftLobby))
                 {
                     Vector3 p = transform.position;
                     p.y = baseFlightHeight + Mathf.Sin(_bobTime * 2.0f) * 0.22f;
@@ -207,6 +224,14 @@ namespace SolarFlight
                         visualModel.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(_bobTime * 1.4f) * 3.5f);
                     }
                 }
+                return;
+            }
+
+            if (!_controlEnabled)
+            {
+                _steerInput = 0f;
+                UpdateVisualModel();
+                UpdateSpeedLines();
                 return;
             }
 
@@ -234,7 +259,7 @@ namespace SolarFlight
 
         private void FixedUpdate()
         {
-            if (!_isFlying) return;
+            if (!_isFlying || !_controlEnabled) return;
 
             float dt = Time.fixedDeltaTime;
             _currentSpeed = Mathf.Min(maxNormalSpeed, _currentSpeed + speedRampPerSecond * dt);
@@ -350,9 +375,20 @@ namespace SolarFlight
             if (Touchscreen.current != null && Touchscreen.current.primaryTouch.press.isPressed)
             {
                 _mouseAxis = 0f;
+                if (EventSystem.current != null)
+                {
+                    int touchId = Touchscreen.current.primaryTouch.touchId.ReadValue();
+                    if (EventSystem.current.IsPointerOverGameObject(touchId)) return 0f;
+                }
                 float norm = (Touchscreen.current.primaryTouch.position.ReadValue().x / Mathf.Max(1f, Screen.width)) * 2f - 1f;
                 if (Mathf.Abs(norm) < touchDeadZone) norm = 0f;
                 return Mathf.Clamp(norm * touchGain, -1f, 1f);
+            }
+
+            if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+            {
+                _mouseAxis = 0f;
+                return 0f;
             }
 
             UpdateMouseAxis(dt);
